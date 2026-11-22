@@ -1,0 +1,17 @@
+repositories:
+  Universal_Robots_ROS2_Description:
+    type: git
+    url: https://github.com/UniversalRobots/Universal_Robots_ROS2_Description.git
+    version: 024dc7653059ccc73c6bccab82c0890270040ac0
+  ros2_robotiq_gripper:
+    type: git
+    url: https://github.com/PickNikRobotics/ros2_robotiq_gripper.git
+    version: a5e1405098166dd9bd63fd24b3c03173fc1cb984
+  bota_ft_sensor_driver:
+    type: git
+    url: https://github.com/idra-lab/bota_ft_sensor_driver.git
+    version: a064c9be230d96539ff8733d16f2e4068875d649
+  robot_support_description:
+    type: git
+    url: https://github.com/idra-lab/robot_support_description.git
+    version: 7479ef302fdd9694ca4700918dae7dad0c9b0d20
