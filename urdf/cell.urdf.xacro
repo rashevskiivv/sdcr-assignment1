@@ -1,0 +1,52 @@
+<?xml version="1.0"?>
+
+<robot name="asg1_cell" xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <link name="world"/>
+  <xacro:include filename="$(find robot_support_description)/urdf/ur_table_description.urdf.xacro"/>
+  <xacro:include filename="$(find ur_description)/urdf/ur_macro.xacro"/>
+  <xacro:include filename="$(find rokubimini_description)/urdf/BFT_SENS_ECAT_M8.urdf.xacro"/>
+  <xacro:include filename="$(find robotiq_description)/urdf/robotiq_2f_85_macro.urdf.xacro"/>
+
+  <xacro:arg name="ur_type" default="ur5e"/>
+  <xacro:arg name="name" default="ur5e" />
+  <xacro:arg name="tf_prefix" default="" />
+  <xacro:arg name="joint_limit_params" default="$(find ur_description)/config/$(arg ur_type)/joint_limits.yaml"/>
+  <xacro:arg name="kinematics_params" default="$(find ur_description)/config/$(arg ur_type)/default_kinematics.yaml"/>
+  <xacro:arg name="physical_params" default="$(find ur_description)/config/$(arg ur_type)/physical_parameters.yaml"/>
+  <xacro:arg name="visual_params" default="$(find ur_description)/config/$(arg ur_type)/visual_parameters.yaml"/>
+
+  <xacro:ur_table parent="world">
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </xacro:ur_table>
+
+  <xacro:ur_robot
+    parent="robot_mount"
+    ur_type="$(arg ur_type)"
+    name="$(arg name)"
+    tf_prefix="$(arg tf_prefix)"
+    joint_limits_parameters_file="$(arg joint_limit_params)"
+    kinematics_parameters_file="$(arg kinematics_params)"
+    physical_parameters_file="$(arg physical_params)"
+    visual_parameters_file="$(arg visual_params)"
+  >
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </xacro:ur_robot>
+
+  <xacro:BFT_SENS_ECAT_M8
+    prefix="ft"
+  >
+  </xacro:BFT_SENS_ECAT_M8>
+  <joint name="tool0_to_ft_mounting" type="fixed">
+    <parent link="tool0"/>
+    <child link="ft_mounting"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+
+  <xacro:robotiq_gripper
+    parent="ft_wrench"
+    name="gripper"
+    prefix="gripper_"
+  > <!-- different parent for avoiding overlapping -->
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </xacro:robotiq_gripper>
+</robot>
