@@ -1,15 +1,37 @@
-cmake_minimum_required(VERSION 3.8)
-project(sdcr_assignment1)
+cmake_minimum_required(VERSION 3.16)
+project(sdcr_assignment1 LANGUAGES CXX)
 
-if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-  add_compile_options(-Wall -Wextra -Wpedantic)
+if(NOT CMAKE_CXX_STANDARD)
+  set(CMAKE_CXX_STANDARD 17)
 endif()
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)      # the static ZeroMQ client goes into a .so
 
-# find dependencies
 find_package(ament_cmake REQUIRED)
-# uncomment the following section in order to fill in
-# further dependencies manually.
-# find_package(<dependency> REQUIRED)
+find_package(hardware_interface REQUIRED)
+find_package(pluginlib REQUIRED)
+find_package(rclcpp REQUIRED)
+find_package(rclcpp_lifecycle REQUIRED)
+
+# CoppeliaSim ZeroMQ remote API C++ client (built from the CoppeliaSim installation)
+set(ZMQ_CLIENT_DIR $ENV{COPPELIASIM_ROOT_DIR}/programming/zmqRemoteApi/clients/cpp)
+add_subdirectory(${ZMQ_CLIENT_DIR} ${CMAKE_BINARY_DIR}/zmq_client EXCLUDE_FROM_ALL)
+
+# hardware plugin
+add_library(coppeliasim_system SHARED src/coppeliasim_system.cpp)
+target_include_directories(coppeliasim_system PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include/${PROJECT_NAME}>)
+target_link_libraries(coppeliasim_system
+  PUBLIC hardware_interface::hardware_interface pluginlib::pluginlib
+         rclcpp::rclcpp rclcpp_lifecycle::rclcpp_lifecycle
+  PRIVATE RemoteAPIClient)
+target_include_directories(coppeliasim_system PRIVATE ${ZMQ_CLIENT_DIR})
+# warnings only for our own code, not for the CoppeliaSim client
+target_compile_options(coppeliasim_system PRIVATE -Wall -Wextra -Wpedantic)
+pluginlib_export_plugin_description_file(hardware_interface sdcr_assignment1_plugins.xml)
+
+install(TARGETS coppeliasim_system LIBRARY DESTINATION lib)
+install(DIRECTORY include/ DESTINATION include/${PROJECT_NAME})
 
 install(
   DIRECTORY launch rviz urdf config

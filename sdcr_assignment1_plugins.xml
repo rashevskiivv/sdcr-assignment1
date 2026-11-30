@@ -1,0 +1,7 @@
+<library path="coppeliasim_system">
+  <class name="sdcr_assignment1/CoppeliaSimSystem"
+         type="sdcr_assignment1::CoppeliaSimSystem"
+         base_class_type="hardware_interface::SystemInterface">
+    <description>UR5e cell (arm, Robotiq 2F-85, Bota SensONE) in CoppeliaSim over the ZeroMQ remote API.</description>
+  </class>
+</library>

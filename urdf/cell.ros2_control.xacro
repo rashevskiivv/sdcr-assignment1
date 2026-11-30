@@ -8,9 +8,15 @@
         </xacro:if>
         <xacro:unless value="${use_mock_hardware}">
           <plugin>sdcr_assignment1/CoppeliaSimSystem</plugin>
+          <param name="host">192.168.64.1</param>   <!-- CoppeliaSim on the Mac host -->
+          <param name="port">23000</param>
+          <param name="time_step">0.01</param>      <!-- s; must equal 1 / update_rate (100 Hz) -->
+          <param name="lockstep">true</param>
+          <param name="io_script">/world_visual/sdcr_io</param>  <!-- customization script, see coppeliasim/sdcr_io.lua -->
         </xacro:unless>
       </hardware>
 
+      <!-- CoppeliaSim path of each joint: default "/world_visual/<joint name>" (set in the plugin) -->
       <!-- 6 arm joints: cmd position+velocity, state position+velocity -->
       <xacro:macro name="arm_joint" params="name">
         <joint name="${name}">
@@ -42,6 +48,7 @@
         <state_interface name="force.x"/>  <state_interface name="force.y"/>  <state_interface name="force.z"/>
         <state_interface name="torque.x"/> <state_interface name="torque.y"/> <state_interface name="torque.z"/>
         <param name="frame_id">ft_wrench</param>
+        <param name="sim_path">/world_visual/mounting_to_wrench</param>  <!-- force sensor made from the fixed joint -->
       </sensor>
     </ros2_control>
   </xacro:macro>
