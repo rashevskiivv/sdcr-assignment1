@@ -15,6 +15,13 @@
   <xacro:arg name="physical_params" default="$(find ur_description)/config/$(arg ur_type)/physical_parameters.yaml"/>
   <xacro:arg name="visual_params" default="$(find ur_description)/config/$(arg ur_type)/visual_parameters.yaml"/>
 
+  <xacro:arg name="initial_positions_file" default="$(find sdcr_assignment1)/config/initial_positions.yaml"/>
+  <xacro:property name="initial_positions" value="${xacro.load_yaml('$(arg initial_positions_file)')}"/>
+
+  <xacro:arg name="use_mock_hardware" default="true"/>
+  <xacro:include filename="$(find sdcr_assignment1)/urdf/cell.ros2_control.xacro"/>
+  <xacro:cell_ros2_control initial_positions="${initial_positions}" use_mock_hardware="$(arg use_mock_hardware)"/>
+
   <xacro:ur_table parent="world">
     <origin xyz="0 0 0" rpy="0 0 0"/>
   </xacro:ur_table>
@@ -28,6 +35,7 @@
     kinematics_parameters_file="$(arg kinematics_params)"
     physical_parameters_file="$(arg physical_params)"
     visual_parameters_file="$(arg visual_params)"
+    generate_ros2_control_tag="false"
   >
     <origin xyz="0 0 0" rpy="0 0 0"/>
   </xacro:ur_robot>
@@ -46,6 +54,7 @@
     parent="ft_wrench"
     name="gripper"
     prefix="gripper_"
+    include_ros2_control="false"
   > <!-- different parent for avoiding overlapping -->
     <origin xyz="0 0 0" rpy="0 0 0"/>
   </xacro:robotiq_gripper>

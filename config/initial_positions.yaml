@@ -1,0 +1,9 @@
+# Home pose (overhead UR5e, gripper pointing down, ~24 cm above the table).
+# Single source: read by cell.urdf.xacro -> ros2_control initial_value -> plugin -> CoppeliaSim.
+# Degrees: (-60, -120, 140, -110, 90, -30)
+shoulder_pan_joint: -1.0472
+shoulder_lift_joint: -2.0944
+elbow_joint: 2.4435
+wrist_1_joint: -1.9199
+wrist_2_joint: 1.5708
+wrist_3_joint: -0.5236
