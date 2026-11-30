@@ -35,7 +35,8 @@ function sdcr_write(modes, targets)
     end
 end
 
--- -> {pos = {...}, vel = {...}, wrench = {fx, fy, fz, tx, ty, tz}, wrench_valid = bool}
+-- -> {pos = {...}, vel = {...}, wrench = {fx, fy, fz, tx, ty, tz}, wrench_valid = bool,
+--     running = bool (false after Stop was pressed in CoppeliaSim)}
 function sdcr_read()
     local pos, vel = {}, {}
     for i, h in ipairs(joints) do
@@ -50,5 +51,6 @@ function sdcr_read()
             valid = true
         end
     end
-    return {pos = pos, vel = vel, wrench = wrench, wrench_valid = valid}
+    local running = sim.getSimulationState() ~= sim.simulation_stopped
+    return {pos = pos, vel = vel, wrench = wrench, wrench_valid = valid, running = running}
 end

@@ -1,8 +1,14 @@
 #include "sdcr_assignment1/coppeliasim_system.hpp"
 
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
+#include <functional>
 #include <map>
+#include <mutex>
 #include <stdexcept>
+#include <thread>
+#include <tuple>
 #include <utility>
 
 #include <hardware_interface/types/hardware_interface_type_values.hpp>
@@ -17,6 +23,112 @@ using hardware_interface::HW_IF_POSITION;
 using hardware_interface::HW_IF_VELOCITY;
 using hardware_interface::return_type;
 
+// Runs every ZeroMQ call in one dedicated thread, so that the caller can stop waiting after a
+// timeout. The CoppeliaSim C++ client has no receive timeout: if the simulator dies, a call
+// blocks forever. After a timeout the worker is "stuck" and every later run() fails at once.
+// Jobs get only copies of data and return their result, so a stuck job that wakes up late
+// never touches the plugin object (which may be gone by then).
+class SimWorker
+{
+public:
+  using Job = std::function<json(RemoteAPIClient &)>;
+
+  SimWorker(const std::string & host, int port)
+  : shared_(std::make_shared<Shared>())
+  {
+    auto shared = shared_;   // the thread owns a copy: it may outlive this object (see ~SimWorker)
+    thread_ = std::thread([shared, host, port]() {
+        std::unique_ptr<RemoteAPIClient> client;
+        std::string init_error;
+        try {
+          client = std::make_unique<RemoteAPIClient>(host, port);
+        } catch (const std::exception & e) {
+          init_error = e.what();
+        }
+        std::unique_lock<std::mutex> lock(shared->mutex);
+        while (true) {
+          shared->cv.wait(lock, [&shared] {return shared->stop || shared->job;});
+          if (shared->stop) {
+            return;
+          }
+          Job job = std::move(shared->job);
+          shared->job = nullptr;
+          lock.unlock();
+          json result;
+          std::string error;
+          try {
+            if (!client) {
+              throw std::runtime_error("cannot create ZeroMQ client: " + init_error);
+            }
+            result = job(*client);
+          } catch (const std::exception & e) {
+            error = e.what();
+            if (error.empty()) {
+              error = "unknown error";
+            }
+          }
+          lock.lock();
+          shared->result = std::move(result);
+          shared->error = std::move(error);
+          shared->done = true;
+          shared->cv.notify_all();
+        }
+      });
+  }
+
+  ~SimWorker()
+  {
+    {
+      std::lock_guard<std::mutex> lock(shared_->mutex);
+      shared_->stop = true;
+    }
+    shared_->cv.notify_all();
+    if (stuck_) {
+      thread_.detach();   // blocked inside a ZeroMQ call: it cannot be joined
+    } else {
+      thread_.join();
+    }
+  }
+
+  // Runs job in the worker thread and waits at most `timeout`.
+  // Throws std::runtime_error on timeout or if the job threw.
+  json run(Job job, std::chrono::milliseconds timeout)
+  {
+    if (stuck_) {
+      throw std::runtime_error("an earlier call to CoppeliaSim never returned");
+    }
+    std::unique_lock<std::mutex> lock(shared_->mutex);
+    shared_->job = std::move(job);
+    shared_->done = false;
+    shared_->cv.notify_all();
+    if (!shared_->cv.wait_for(lock, timeout, [this] {return shared_->done;})) {
+      stuck_ = true;
+      throw std::runtime_error("no answer within " + std::to_string(timeout.count()) + " ms");
+    }
+    if (!shared_->error.empty()) {
+      throw std::runtime_error(shared_->error);
+    }
+    return std::move(shared_->result);
+  }
+
+  bool stuck() const {return stuck_;}
+
+private:
+  struct Shared
+  {
+    std::mutex mutex;
+    std::condition_variable cv;
+    Job job;
+    json result;
+    std::string error;
+    bool done{false};
+    bool stop{false};
+  };
+  std::shared_ptr<Shared> shared_;
+  std::thread thread_;
+  bool stuck_{false};
+};
+
 namespace
 {
 // "elbow_joint/position" -> {"elbow_joint", "position"}
@@ -29,7 +141,8 @@ std::pair<std::string, std::string> split_interface(const std::string & full)
   return {full.substr(0, slash), full.substr(slash + 1)};
 }
 
-const char * to_string(int mode)
+// mode: 0 = none, 1 = position, 2 = velocity (same numbers as in sdcr_io.lua)
+const char * mode_name(int mode)
 {
   switch (mode) {
     case 0: return "none";
@@ -37,10 +150,39 @@ const char * to_string(int mode)
     default: return "velocity";
   }
 }
+
+// One joint's change of control mode in the simulator: (handle, mode, measured position).
+using ModeChange = std::tuple<int64_t, int, double>;
+
+// Sets the CoppeliaSim dynamic control mode and a target that keeps the joint still.
+// Runs inside a SimWorker job.
+void apply_mode(RemoteAPIClient & client, const ModeChange & change)
+{
+  auto sim = client.getObject().sim();
+  const auto & [handle, mode, position] = change;
+  if (mode == 2) {
+    sim.setObjectInt32Param(handle, sim.jointintparam_dynctrlmode, sim.jointdynctrl_velocity);
+    sim.setJointTargetVelocity(handle, 0.0);
+  } else {
+    // position, and none = nobody commands the joint: hold the measured position
+    sim.setObjectInt32Param(handle, sim.jointintparam_dynctrlmode, sim.jointdynctrl_position);
+    sim.setJointTargetPosition(handle, position);
+  }
+}
+
+// A single Lua return value may arrive wrapped in a list.
+json unwrap(json value)
+{
+  if (value.is_array() && value.size() == 1) {
+    json first = value[0];   // copy first: value = value[0] would free value while reading it
+    return first;
+  }
+  return value;
+}
 }  // namespace
 
 CoppeliaSimSystem::CoppeliaSimSystem() = default;
-CoppeliaSimSystem::~CoppeliaSimSystem() = default;
+CoppeliaSimSystem::~CoppeliaSimSystem() = default;   // SimWorker is complete here
 
 CallbackReturn CoppeliaSimSystem::on_init(const hardware_interface::HardwareInfo & info)
 {
@@ -59,6 +201,7 @@ CallbackReturn CoppeliaSimSystem::on_init(const hardware_interface::HardwareInfo
     time_step_ = std::stod(param("time_step", "0.01"));
     lockstep_ = param("lockstep", "true") == "true";
     io_script_path_ = param("io_script", io_script_path_);
+    timeout_ = std::stod(param("timeout", "1.0"));
   } catch (const std::exception & e) {
     RCLCPP_FATAL(logger_, "Bad hardware parameter: %s", e.what());
     return CallbackReturn::ERROR;
@@ -112,6 +255,10 @@ CallbackReturn CoppeliaSimSystem::on_init(const hardware_interface::HardwareInfo
     }
     sensors_.push_back(WrenchSensor{s.name, path->second, -1, {}});
   }
+  if (sensors_.size() > 1) {
+    RCLCPP_FATAL(logger_, "Only one wrench sensor is supported");
+    return CallbackReturn::ERROR;
+  }
   return CallbackReturn::SUCCESS;
 }
 
@@ -148,85 +295,103 @@ std::vector<hardware_interface::CommandInterface> CoppeliaSimSystem::export_comm
 
 CallbackReturn CoppeliaSimSystem::on_configure(const rclcpp_lifecycle::State &)
 {
-  // TODO(step 4.5): bounded wait - the first ZeroMQ call blocks if CoppeliaSim is not running.
+  comm_failed_ = false;
+  worker_ = std::make_unique<SimWorker>(host_, port_);
+
+  std::vector<std::string> joint_paths;
+  for (const auto & j : joints_) {
+    joint_paths.push_back(j.sim_path);
+  }
+  const std::string sensor_path = sensors_.empty() ? std::string() : sensors_.front().sim_path;
+  const std::string script_path = io_script_path_;
+
   try {
-    client_ = std::make_unique<RemoteAPIClient>(host_, port_);
-    auto sim = client_->getObject().sim();
-    for (auto & j : joints_) {
-      j.handle = sim.getObject(j.sim_path);
+    // The first call also shows whether CoppeliaSim is reachable at all (bounded wait).
+    json r = worker_->run(
+      [joint_paths, sensor_path, script_path](RemoteAPIClient & client) {
+        auto sim = client.getObject().sim();
+        json handles = json::array();
+        for (const auto & p : joint_paths) {
+          handles.push_back(sim.getObject(p));
+        }
+        const int64_t sensor = sensor_path.empty() ? -1 : sim.getObject(sensor_path);
+        const int64_t script = sim.getObject(script_path);
+        // Batched I/O: give the scene script the joint order once.
+        json paths = json::array();
+        for (const auto & p : joint_paths) {
+          paths.push_back(p);
+        }
+        json args = json::array();
+        args.push_back(paths);
+        args.push_back(sensor_path);
+        json out;
+        out["joints"] = handles;
+        out["sensor"] = sensor;
+        out["script"] = script;
+        out["found"] = unwrap(sim.callScriptFunction("sdcr_init", script, args));
+        return out;
+      },
+      std::chrono::milliseconds(static_cast<int64_t>(timeout_ * 1000)));
+
+    for (size_t i = 0; i < joints_.size(); ++i) {
+      joints_[i].handle = r.at("joints").at(i).as<int64_t>();
     }
-    for (auto & s : sensors_) {
-      s.handle = sim.getObject(s.sim_path);
+    if (!sensors_.empty()) {
+      sensors_.front().handle = r.at("sensor").as<int64_t>();
     }
-    // Batched I/O: give the scene script the joint order once.
-    io_script_ = sim.getObject(io_script_path_);
-    json paths = json::array();
-    for (const auto & j : joints_) {
-      paths.push_back(j.sim_path);
-    }
-    json args = json::array();
-    args.push_back(paths);
-    args.push_back(sensors_.empty() ? std::string() : sensors_.front().sim_path);
-    json n = sim.callScriptFunction("sdcr_init", io_script_, args);
-    if (n.is_array() && n.size() == 1) {
-      json first = n[0];   // copy first: n = n[0] would free n while reading from it
-      n = std::move(first);   // a single Lua return value may arrive wrapped in a list
-    }
-    if (n.as<int64_t>() != static_cast<int64_t>(joints_.size())) {
+    io_script_ = r.at("script").as<int64_t>();
+    const int64_t found = r.at("found").as<int64_t>();
+    if (found != static_cast<int64_t>(joints_.size())) {
       RCLCPP_FATAL(logger_, "sdcr_init in '%s' found %lld joints, expected %zu",
-        io_script_path_.c_str(), static_cast<long long>(n.as<int64_t>()), joints_.size());
+        io_script_path_.c_str(), static_cast<long long>(found), joints_.size());
       return CallbackReturn::ERROR;
     }
   } catch (const std::exception & e) {
-    RCLCPP_FATAL(logger_, "Cannot reach CoppeliaSim at %s:%d or find an object: %s",
-      host_.c_str(), port_, e.what());
+    RCLCPP_FATAL(logger_, "Cannot reach CoppeliaSim at %s:%d (is it running with the scene "
+      "open?) or an object is missing: %s", host_.c_str(), port_, e.what());
     return CallbackReturn::ERROR;
   }
-  RCLCPP_INFO(logger_, "Connected to CoppeliaSim at %s:%d (%zu joints, %zu sensors)",
-    host_.c_str(), port_, joints_.size(), sensors_.size());
+  RCLCPP_INFO(logger_, "Connected to CoppeliaSim at %s:%d (%zu joints, %zu sensors, timeout %.1f s)",
+    host_.c_str(), port_, joints_.size(), sensors_.size(), timeout_);
   return CallbackReturn::SUCCESS;
-}
-
-void CoppeliaSimSystem::apply_mode_to_sim(const Joint & j)
-{
-  auto sim = client_->getObject().sim();
-  if (j.mode == Mode::kVelocity) {
-    sim.setObjectInt32Param(j.handle, sim.jointintparam_dynctrlmode, sim.jointdynctrl_velocity);
-    sim.setJointTargetVelocity(j.handle, 0.0);
-  } else {
-    // kPosition, and kNone = nobody commands the joint: hold the measured position.
-    sim.setObjectInt32Param(j.handle, sim.jointintparam_dynctrlmode, sim.jointdynctrl_position);
-    sim.setJointTargetPosition(j.handle, j.position);
-  }
 }
 
 CallbackReturn CoppeliaSimSystem::on_activate(const rclcpp_lifecycle::State &)
 {
+  // Home pose from the single source (initial_value), set while the simulation is stopped:
+  // the scene file itself does not need to store it.
+  std::vector<std::pair<int64_t, double>> home;
+  for (auto & j : joints_) {
+    j.position = j.initial_position;
+    j.velocity = 0.0;
+    j.position_command = j.initial_position;
+    j.velocity_command = 0.0;
+    j.mode = Mode::kNone;
+    j.requested_mode = Mode::kNone;
+    home.emplace_back(j.handle, j.initial_position);
+  }
+  mode_change_pending_ = false;
+  const double dt = time_step_;
+  const bool lockstep = lockstep_;
+
   try {
-    auto sim = client_->getObject().sim();
-    if (sim.getSimulationState() != sim.simulation_stopped) {
-      RCLCPP_FATAL(logger_, "CoppeliaSim simulation is running: stop it (do not press Play), "
-        "the plugin starts it");
-      return CallbackReturn::ERROR;
-    }
-    sim.setFloatParam(sim.floatparam_simulation_time_step, time_step_);  // only while stopped
-
-    // Home pose from the single source (initial_value), set while the simulation is stopped:
-    // the scene file itself does not need to store it.
-    for (auto & j : joints_) {
-      j.position = j.initial_position;
-      j.velocity = 0.0;
-      j.position_command = j.initial_position;
-      j.velocity_command = 0.0;
-      j.mode = Mode::kNone;
-      j.requested_mode = Mode::kNone;
-      sim.setJointPosition(j.handle, j.initial_position);
-      apply_mode_to_sim(j);   // position control, target = home
-    }
-    mode_change_pending_ = false;
-
-    sim.setStepping(lockstep_);
-    sim.startSimulation();
+    worker_->run(
+      [home, dt, lockstep](RemoteAPIClient & client) {
+        auto sim = client.getObject().sim();
+        if (sim.getSimulationState() != sim.simulation_stopped) {
+          throw std::runtime_error("the simulation is running: stop it (do not press Play), "
+                  "the plugin starts it");
+        }
+        sim.setFloatParam(sim.floatparam_simulation_time_step, dt);  // only while stopped
+        for (const auto & [handle, q] : home) {
+          sim.setJointPosition(handle, q);
+          apply_mode(client, ModeChange{handle, 0, q});   // position control, target = home
+        }
+        sim.setStepping(lockstep);
+        sim.startSimulation();
+        return json();
+      },
+      std::chrono::milliseconds(static_cast<int64_t>(timeout_ * 1000)));
   } catch (const std::exception & e) {
     RCLCPP_FATAL(logger_, "Activation failed: %s", e.what());
     return CallbackReturn::ERROR;
@@ -238,13 +403,24 @@ CallbackReturn CoppeliaSimSystem::on_activate(const rclcpp_lifecycle::State &)
 
 CallbackReturn CoppeliaSimSystem::on_deactivate(const rclcpp_lifecycle::State &)
 {
+  if (!worker_ || worker_->stuck()) {
+    return CallbackReturn::SUCCESS;   // nothing to talk to
+  }
+  std::vector<ModeChange> hold;
+  for (auto & j : joints_) {
+    j.mode = Mode::kNone;
+    hold.emplace_back(j.handle, 0, j.position);
+  }
   try {
-    auto sim = client_->getObject().sim();
-    for (auto & j : joints_) {
-      j.mode = Mode::kNone;
-      apply_mode_to_sim(j);   // hold where it is
-    }
-    sim.stopSimulation();
+    worker_->run(
+      [hold](RemoteAPIClient & client) {
+        for (const auto & h : hold) {
+          apply_mode(client, h);   // hold where it is
+        }
+        client.getObject().sim().stopSimulation();
+        return json();
+      },
+      std::chrono::milliseconds(static_cast<int64_t>(timeout_ * 1000)));
   } catch (const std::exception & e) {
     RCLCPP_ERROR(logger_, "Deactivation: %s", e.what());
   }
@@ -253,7 +429,7 @@ CallbackReturn CoppeliaSimSystem::on_deactivate(const rclcpp_lifecycle::State &)
 
 CallbackReturn CoppeliaSimSystem::on_cleanup(const rclcpp_lifecycle::State &)
 {
-  client_.reset();
+  worker_.reset();   // joins the worker thread, or detaches it if it is stuck
   return CallbackReturn::SUCCESS;
 }
 
@@ -300,7 +476,7 @@ return_type CoppeliaSimSystem::prepare_command_mode_switch(
     }
     if (j.requested_mode != Mode::kNone && j.requested_mode != wanted) {
       RCLCPP_ERROR(logger_, "Rejected: '%s' is still in %s mode; stop that controller first",
-        name.c_str(), to_string(static_cast<int>(j.requested_mode)));
+        name.c_str(), mode_name(static_cast<int>(j.requested_mode)));
       return return_type::ERROR;
     }
     started[name] = wanted;
@@ -321,22 +497,40 @@ return_type CoppeliaSimSystem::perform_command_mode_switch(
     j.position_command = j.position;
     j.velocity_command = 0.0;
     RCLCPP_INFO(logger_, "%s: %s -> %s", j.name.c_str(),
-      to_string(static_cast<int>(j.mode)), to_string(static_cast<int>(j.requested_mode)));
+      mode_name(static_cast<int>(j.mode)), mode_name(static_cast<int>(j.requested_mode)));
     j.mode = j.requested_mode;
   }
   mode_change_pending_ = true;
   return return_type::OK;
 }
 
+return_type CoppeliaSimSystem::fail(const char * where, const std::string & why)
+{
+  if (!comm_failed_) {
+    comm_failed_ = true;
+    RCLCPP_FATAL(logger_, "%s failed: %s. Lost connection to CoppeliaSim at %s:%d or the "
+      "simulation was stopped; the hardware stops sending commands. Restart the launch after "
+      "restarting CoppeliaSim.", where, why.c_str(), host_.c_str(), port_);
+  }
+  return return_type::ERROR;
+}
+
 return_type CoppeliaSimSystem::read(const rclcpp::Time &, const rclcpp::Duration &)
 {
+  if (comm_failed_) {
+    return return_type::ERROR;
+  }
+  const int64_t script = io_script_;
+  json r;
   try {
-    auto sim = client_->getObject().sim();
     // One round trip for all joints and the wrench (see coppeliasim/sdcr_io.lua).
-    json r = sim.callScriptFunction("sdcr_read", io_script_);
-    if (r.is_array() && r.size() == 1) {
-      json first = r[0];   // copy first: r = r[0] would free r while reading from it
-      r = std::move(first);   // a single Lua return value may arrive wrapped in a list
+    r = worker_->run(
+      [script](RemoteAPIClient & client) {
+        return unwrap(client.getObject().sim().callScriptFunction("sdcr_read", script));
+      },
+      std::chrono::milliseconds(static_cast<int64_t>(timeout_ * 1000)));
+    if (r.contains("running") && !r.at("running").as<bool>()) {
+      return fail("read()", "the simulation is no longer running (Stop pressed in CoppeliaSim?)");
     }
     const json & pos = r.at("pos");
     const json & vel = r.at("vel");
@@ -351,46 +545,60 @@ return_type CoppeliaSimSystem::read(const rclcpp::Time &, const rclcpp::Duration
       }
     }
   } catch (const std::exception & e) {
-    RCLCPP_ERROR(logger_, "read() failed: %s", e.what());
-    return return_type::ERROR;
+    return fail("read()", e.what());
   }
   return return_type::OK;
 }
 
 return_type CoppeliaSimSystem::write(const rclcpp::Time &, const rclcpp::Duration &)
 {
-  try {
-    auto sim = client_->getObject().sim();
-    if (mode_change_pending_.exchange(false)) {
-      for (const auto & j : joints_) {
-        apply_mode_to_sim(j);   // rare: per-joint calls are fine here
-      }
-    }
-    // One round trip for all targets (see coppeliasim/sdcr_io.lua).
-    json modes = json::array();
-    json targets = json::array();
-    for (const auto & j : joints_) {
-      if (j.mode == Mode::kPosition && std::isfinite(j.position_command)) {
-        modes.push_back(1);
-        targets.push_back(j.position_command);
-      } else if (j.mode == Mode::kVelocity && std::isfinite(j.velocity_command)) {
-        modes.push_back(2);
-        targets.push_back(j.velocity_command);
-      } else {
-        modes.push_back(0);   // kNone: the target set by apply_mode_to_sim() keeps it still
-        targets.push_back(0.0);
-      }
-    }
-    json args = json::array();
-    args.push_back(modes);
-    args.push_back(targets);
-    sim.callScriptFunction("sdcr_write", io_script_, args);
-    if (lockstep_) {
-      sim.step();   // one control cycle == one physics step
-    }
-  } catch (const std::exception & e) {
-    RCLCPP_ERROR(logger_, "write() failed: %s", e.what());
+  if (comm_failed_) {
     return return_type::ERROR;
+  }
+  // Pending mode changes (rare) and the targets of this cycle, copied for the worker.
+  std::vector<ModeChange> changes;
+  if (mode_change_pending_.exchange(false)) {
+    for (const auto & j : joints_) {
+      changes.emplace_back(j.handle, static_cast<int>(j.mode), j.position);
+    }
+  }
+  json modes = json::array();
+  json targets = json::array();
+  for (const auto & j : joints_) {
+    if (j.mode == Mode::kPosition && std::isfinite(j.position_command)) {
+      modes.push_back(1);
+      targets.push_back(j.position_command);
+    } else if (j.mode == Mode::kVelocity && std::isfinite(j.velocity_command)) {
+      modes.push_back(2);
+      targets.push_back(j.velocity_command);
+    } else {
+      modes.push_back(0);   // none: the target set by apply_mode() keeps the joint still
+      targets.push_back(0.0);
+    }
+  }
+  json args = json::array();
+  args.push_back(modes);
+  args.push_back(targets);
+  const int64_t script = io_script_;
+  const bool lockstep = lockstep_;
+
+  try {
+    worker_->run(
+      [changes, args, script, lockstep](RemoteAPIClient & client) {
+        for (const auto & c : changes) {
+          apply_mode(client, c);
+        }
+        auto sim = client.getObject().sim();
+        // One round trip for all targets (see coppeliasim/sdcr_io.lua).
+        sim.callScriptFunction("sdcr_write", script, args);
+        if (lockstep) {
+          sim.step();   // one control cycle == one physics step
+        }
+        return json();
+      },
+      std::chrono::milliseconds(static_cast<int64_t>(timeout_ * 1000)));
+  } catch (const std::exception & e) {
+    return fail("write()", e.what());
   }
   return return_type::OK;
 }

@@ -14,6 +14,8 @@
 
 class RemoteAPIClient;   // forward declaration: ZeroMQ stays out of the header
 
+namespace sdcr_assignment1 { class SimWorker; }   // runs the ZeroMQ calls with a timeout (.cpp)
+
 namespace sdcr_assignment1
 {
 
@@ -73,8 +75,8 @@ private:
     std::array<double, 6> values{};  // force.x/y/z [N], torque.x/y/z [N m]
   };
 
-  // Applies Joint::mode to the simulator (dynamic control mode + target that holds still).
-  void apply_mode_to_sim(const Joint & j);
+  // Logs a lost connection once and returns ERROR (read()/write() after a failed call).
+  hardware_interface::return_type fail(const char * where, const std::string & why);
 
   // Filled in on_init() and never resized afterwards: ros2_control keeps
   // pointers to the doubles inside them.
@@ -85,7 +87,8 @@ private:
   // stay in the read()/write() thread (the ZeroMQ client is not thread-safe).
   std::atomic<bool> mode_change_pending_{false};
 
-  std::unique_ptr<RemoteAPIClient> client_;
+  std::unique_ptr<SimWorker> worker_;   // owns the ZeroMQ client and its thread
+  bool comm_failed_{false};             // set after the first failed/timed-out call
   std::string io_script_path_{"/world_visual/sdcr_io"};  // customization script with batched I/O
   int64_t io_script_{-1};
   rclcpp::Logger logger_{rclcpp::get_logger("CoppeliaSimSystem")};
@@ -94,6 +97,7 @@ private:
   int port_{23000};
   double time_step_{0.01};   // s; must equal 1 / controller_manager update_rate
   bool lockstep_{true};
+  double timeout_{1.0};      // s; longest wait for one answer from CoppeliaSim
 };
 
 }  // namespace sdcr_assignment1

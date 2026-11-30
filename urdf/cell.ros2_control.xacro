@@ -12,6 +12,7 @@
           <param name="port">23000</param>
           <param name="time_step">0.01</param>      <!-- s; must equal 1 / update_rate (100 Hz) -->
           <param name="lockstep">true</param>
+          <param name="timeout">1.0</param>         <!-- s; longest wait for one answer from CoppeliaSim -->
           <param name="io_script">/world_visual/sdcr_io</param>  <!-- customization script, see coppeliasim/sdcr_io.lua -->
         </xacro:unless>
       </hardware>

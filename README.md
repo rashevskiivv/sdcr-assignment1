@@ -182,8 +182,16 @@ rendering enabled** (`ros2 topic hz /joint_states`, ~600-sample window).
 `time_step` = 0.01 s, matching `update_rate` = 100 Hz. Simulated time therefore advances exactly 10 ms per cycle; when a
 cycle takes longer than 10 ms in wall time (measured rate ≈ 93-96 Hz) the simulation runs slightly slower than real time
 (≈ 0.93-0.96×), while the controllers receive the measured wall-clock period. _TODO: discuss the effect on the
-controllers and the connection timeout (the CoppeliaSim C++ client has no receive timeout: a dead simulator would block
-`read()` forever)._
+controllers._
+
+**Connection and initialization errors.** The CoppeliaSim C++ client has no receive timeout (no socket options, the
+result of `recv()` is ignored): a call to a simulator that is gone blocks forever. Therefore all ZeroMQ calls run in one
+worker thread (`SimWorker`); `on_configure`, `on_activate`, `read()` and `write()` hand it a job and wait at most
+`timeout` (hardware parameter, 1.0 s). Jobs receive copies of the data and return their result, so a call that returns
+late cannot write into the plugin. On a timeout, an exception from the client, or `running = false` from `sdcr_read()`
+(Stop pressed in CoppeliaSim), the plugin logs one `FATAL` message naming the cause and the address, and `read()` /
+`write()` return `ERROR`; later calls fail at once without contacting the simulator. A worker blocked in `recv()`
+cannot be joined; it is detached when the plugin is cleaned up.
 
 ## Controllers: selection and switching
 
@@ -218,7 +226,16 @@ _TODO_
 
 ### Communication failure
 
-_TODO_
+_Partial: tested without a moving controller; TODO: repeat during a joint trajectory and record the measured motion._
+
+| Case | Procedure | Result |
+|------|-----------|--------|
+| Stop pressed | Launch running (home pose, ≈ 98 Hz), press Stop in CoppeliaSim | One `FATAL ... read() failed: the simulation is no longer running (Stop pressed in CoppeliaSim?)`; the controller manager moves `asg1_cell` to **unconfigured**, all command interfaces **[unavailable]** (`ros2 control list_hardware_components`) -> no controller can send commands |
+| Simulator quit | Launch running, quit CoppeliaSim (⌘Q) | After 1 s: one `FATAL ... write() failed: no answer within 1000 ms`; component **unconfigured**, interfaces **[unavailable]**; no freeze; Ctrl+C shuts the launch down without errors |
+| Simulator not running at start | Start the launch with CoppeliaSim closed | After 1 s: `FATAL ... Cannot reach CoppeliaSim at 192.168.64.1:23000 ... no answer within 1000 ms`; Humble's `ControllerManager` then throws `Failed to set the initial state of the component : asg1_cell to active` and the process exits (SIGABRT from the uncaught exception, Humble behaviour) - no endless wait |
+
+Detection time ≤ `timeout` (1.0 s) for a dead simulator, one cycle for a stopped simulation. Recovery requires
+restarting CoppeliaSim and the launch.
 
 ### Repeatability
 
