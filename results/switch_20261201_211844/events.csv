@@ -1,0 +1,3 @@
+t,event
+2.715825319290161,switch activate=['forward_velocity_controller'] deactivate=['joint_trajectory_controller'] -> ok=True
+4.950366735458374,switch activate=['joint_trajectory_controller'] deactivate=['forward_velocity_controller'] -> ok=True

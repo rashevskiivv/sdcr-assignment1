@@ -43,6 +43,12 @@ def generate_launch_description():
         # Asks the controller manager to load, configure and activate the broadcaster.
         Node(package='controller_manager', executable='spawner',
              arguments=['joint_state_broadcaster']),
+        # (a) position controller: loaded and activated.
+        Node(package='controller_manager', executable='spawner',
+             arguments=['joint_trajectory_controller']),
+        # (b) velocity controller: loaded and configured but inactive; activate it by switching.
+        Node(package='controller_manager', executable='spawner',
+             arguments=['forward_velocity_controller', '--inactive']),
         Node(package='rviz2', executable='rviz2',
              arguments=['-d', PathJoinSubstitution([pkg, 'rviz', 'config.rviz'])]),
     ])

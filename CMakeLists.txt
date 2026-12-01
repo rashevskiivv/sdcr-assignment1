@@ -38,6 +38,9 @@ install(
   DESTINATION share/${PROJECT_NAME}
 )
 
+# test tooling: ros2 run sdcr_assignment1 run_test.py <test> / plot_test.py <folder>
+install(PROGRAMS scripts/run_test.py scripts/plot_test.py DESTINATION lib/${PROJECT_NAME})
+
 if(BUILD_TESTING)
   find_package(ament_lint_auto REQUIRED)
   # the following line skips the linter which checks for copyrights

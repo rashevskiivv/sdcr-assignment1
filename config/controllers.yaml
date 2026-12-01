@@ -1,5 +1,50 @@
 controller_manager:
   ros__parameters:
-    update_rate: 100
+    update_rate: 100   # Hz; must equal 1 / time_step of the hardware (urdf/cell.ros2_control.xacro)
+
     joint_state_broadcaster:
       type: joint_state_broadcaster/JointStateBroadcaster
+
+    # (a) arm, position interfaces: trajectories through joint-space waypoints
+    joint_trajectory_controller:
+      type: joint_trajectory_controller/JointTrajectoryController
+
+    # (b) arm, velocity interfaces: forwards a velocity per joint (loaded inactive)
+    forward_velocity_controller:
+      type: forward_command_controller/ForwardCommandController
+
+joint_trajectory_controller:
+  ros__parameters:
+    joints:
+      - shoulder_pan_joint
+      - shoulder_lift_joint
+      - elbow_joint
+      - wrist_1_joint
+      - wrist_2_joint
+      - wrist_3_joint
+    command_interfaces: [position]          # claims only <joint>/position
+    state_interfaces: [position, velocity]
+    state_publish_rate: 100.0               # Hz, ~/controller_state (desired vs actual) for the plots
+    action_monitor_rate: 20.0
+    allow_partial_joints_goal: false
+    allow_nonzero_velocity_at_trajectory_end: false   # stop at the last waypoint (explicit; Humble default true is deprecated)
+    constraints:
+      stopped_velocity_tolerance: 0.01      # rad/s: "arrived" when slower than this
+      goal_time: 1.0                        # s allowed after the trajectory end to reach the goal tolerance
+      shoulder_pan_joint:  {trajectory: 0.1, goal: 0.01}   # rad
+      shoulder_lift_joint: {trajectory: 0.1, goal: 0.01}
+      elbow_joint:         {trajectory: 0.1, goal: 0.01}
+      wrist_1_joint:       {trajectory: 0.1, goal: 0.01}
+      wrist_2_joint:       {trajectory: 0.1, goal: 0.01}
+      wrist_3_joint:       {trajectory: 0.1, goal: 0.01}
+
+forward_velocity_controller:
+  ros__parameters:
+    joints:                                 # (YAML anchors are not supported by the ROS 2 parser)
+      - shoulder_pan_joint
+      - shoulder_lift_joint
+      - elbow_joint
+      - wrist_1_joint
+      - wrist_2_joint
+      - wrist_3_joint
+    interface_name: velocity                # claims only <joint>/velocity

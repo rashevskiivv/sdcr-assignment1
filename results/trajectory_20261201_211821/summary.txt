@@ -1,0 +1,11 @@
+Joint trajectory - 3 configurations + home, offset 0.15 rad, 3.0 s per segment
+Declared tolerances: tracking |desired - measured| <= 0.1 rad (JTC path tolerance), final error <= 0.01 rad (JTC goal tolerance)
+Action result: error_code 0 ("Goal successfully reached!"), 0 = SUCCESSFUL
+joint                   max err [rad]  RMS err [rad]  final err [rad]
+shoulder_pan_joint            0.00637        0.00421         -0.00015
+shoulder_lift_joint           0.00319        0.00211         -0.00008
+elbow_joint                   0.00920        0.00394         +0.00008
+wrist_1_joint                 0.01226        0.00515         -0.00015
+wrist_2_joint                 0.00637        0.00421         -0.00015
+wrist_3_joint                 0.01226        0.00515         -0.00015
+Samples: 830 controller_state messages

@@ -1,0 +1,11 @@
+t,event
+0.6701092720031738,"position step: trajectory sent (2 points, 2.0 s)"
+2.8790345191955566,"position step: result error_code=0 ""Goal successfully reached!"""
+2.9361298084259033,"back to start: trajectory sent (1 points, 1.5 s)"
+4.538011312484741,"back to start: result error_code=0 ""Goal successfully reached!"""
+4.649819612503052,switch activate=['forward_velocity_controller'] deactivate=['joint_trajectory_controller'] -> ok=True
+4.718289613723755,velocity command +0.0500 rad/s for 1.00 s
+5.783919095993042,velocity command 0
+6.91499137878418,switch activate=['joint_trajectory_controller'] deactivate=['forward_velocity_controller'] -> ok=True
+6.975823640823364,"back to start: trajectory sent (1 points, 2.0 s)"
+9.0925612449646,"back to start: result error_code=0 ""Goal successfully reached!"""

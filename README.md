@@ -195,11 +195,54 @@ cannot be joined; it is detached when the plugin is cleaned up.
 
 ## Controllers: selection and switching
 
-_TODO_
+All controllers are defined in `config/controllers.yaml` and spawned by the launch file.
+
+| Controller | Type | Accepts | Claims | Why it fits | State after launch |
+|------------|------|---------|--------|-------------|--------------------|
+| `joint_state_broadcaster` | `joint_state_broadcaster/JointStateBroadcaster` | - | no command interfaces (reads all state interfaces) | publishes `/joint_states` (and the wrench values) for `robot_state_publisher`, RViz and the tests | active |
+| (a) `joint_trajectory_controller` | `joint_trajectory_controller/JointTrajectoryController` | `control_msgs/action/FollowJointTrajectory` on `~/follow_joint_trajectory`, or `trajectory_msgs/JointTrajectory` on `~/joint_trajectory` | `<arm joint>/position` × 6 | interpolates (splines) between joint-space waypoints and sends a position every cycle; reports success / tolerance violations through the action result; holds the current position when activated (no jump) | active |
+| (b) `forward_velocity_controller` | `forward_command_controller/ForwardCommandController` (`interface_name: velocity`) | `std_msgs/Float64MultiArray` on `~/commands` (6 values, rad/s, ARM order) | `<arm joint>/velocity` × 6 | simplest direct use of the velocity interfaces; tests the velocity path of the plugin | inactive |
+| (c) `cartesian_compliance_controller` | FZI | _TODO_ | _TODO_ | _TODO_ | _TODO_ |
+
+JTC tolerances (declared in `controllers.yaml`): path 0.1 rad, goal 0.01 rad, `goal_time` 1.0 s, stopped velocity
+0.01 rad/s.
+
+**Switching** (no simulation restart):
+
+```bash
+ros2 control list_controllers
+ros2 control switch_controllers --deactivate joint_trajectory_controller --activate forward_velocity_controller
+ros2 control switch_controllers --deactivate forward_velocity_controller --activate joint_trajectory_controller
+```
+
+(a) and (b) claim **different** interfaces of the **same** joints, so the controller manager alone would allow both to
+be active at once. The hardware interface rejects it in `prepare_command_mode_switch`: activating
+`forward_velocity_controller` while the JTC is active fails with
+`Rejected: 'shoulder_pan_joint' is still in position mode; stop that controller first` and
+`Could not switch controllers since prepare command mode switch was rejected` (tested 2026-12-01).
+
+**Caution.** `ForwardCommandController` keeps applying the last command forever (no timeout). The scene has no
+self-collision and the table is not respondable, so a forgotten velocity command drives the arm through itself or the
+table (observed once). Velocity commands are therefore sent only by `scripts/run_test.py`, which bounds them in time
+and always ends with zero.
 
 ## Validation
 
-_TODO: for every test - declared tolerance, procedure, results (plots + numbers), limitations._
+Tests are run with `scripts/run_test.py` while the launch is running with `use_mock_hardware:=false`. Each run records
+`/joint_states` and the JTC state, writes `results/<test>_<date-time>/` (`joint_states.csv`, `controller_state.csv`,
+`events.csv`, `summary.txt` with the numbers and the declared tolerance) and the plots are made with
+`scripts/plot_test.py`. Run from the package folder so that the results land in the repository:
+
+```bash
+cd ~/ros2_ws/src/sdcr_assignment1
+ros2 run sdcr_assignment1 run_test.py direct        # position step + time-bounded velocity command, one joint
+ros2 run sdcr_assignment1 run_test.py trajectory    # home -> 3 configurations -> home through the JTC
+ros2 run sdcr_assignment1 run_test.py switch        # JTC -> velocity controller -> JTC, measures motion at each switch
+ros2 run sdcr_assignment1 run_test.py home          # back to the home pose (8 s)
+ros2 run sdcr_assignment1 plot_test.py results/<folder>
+```
+
+The home pose used by the tests is read from `config/initial_positions.yaml` (single source).
 
 ### Startup and feedback
 
@@ -210,11 +253,55 @@ same pose (CoppeliaSim and RViz visually identical). _TODO: numeric comparison w
 
 ### Direct joint commands
 
-_TODO_
+Procedure (`run_test.py direct`, default joint `elbow_joint`): position mode - the JTC moves the joint by +0.05 rad in
+0.5 s (close to a step), holds 1.5 s, returns; velocity mode - switch to `forward_velocity_controller`, command
++0.05 rad/s for 1.0 s (re-sent at 20 Hz), then 0; switch back to the JTC and return. Declared tolerances: final
+position error ≤ 0.01 rad; mean measured velocity within 10 % of the command (middle half of the window).
+
+Results (`results/direct_20261201_211800/`, CoppeliaSim display off):
+
+| Mode | Command | Measured | Within tolerance |
+|------|---------|----------|------------------|
+| Position | +0.0500 rad in 0.5 s | final error −0.00000 rad, overshoot 0.00000 rad, action SUCCESSFUL | yes |
+| Velocity | +0.0500 rad/s for 1.00 s (wall time) | mean velocity +0.05000 rad/s (0.0 %); displacement +0.0345 rad (ideal 0.0500 rad) | yes (velocity) |
+
+![elbow position](results/direct_20261201_211800/positions.png)
+
+The displacement is smaller than v·T because T is wall time while the plant moves in simulated time: during the test
+the control loop ran at ≈ 68 Hz (`/joint_states` rate in the CSV), each cycle advances the simulation by exactly 10 ms,
+so 1.07 s of wall time were ≈ 0.69 s of simulated time (0.05 × 0.69 = 0.0345 rad). The joint reaches the commanded
+velocity within one cycle (MuJoCo, 150 N·m motor). Limitation: the simulated joints track almost ideally; the test
+shows that the command path works, not realistic robot dynamics.
 
 ### Joint trajectory
 
-_TODO_
+Procedure (`run_test.py trajectory`): from home through 3 configurations (offsets of ±0.15 rad / ±0.075 rad around
+home, every joint moves) and back to home, 3 s per segment, zero velocity at every waypoint. Declared tolerances:
+|desired − measured| ≤ 0.1 rad along the path, ≤ 0.01 rad at the end (the JTC constraints). Reported: action result,
+max and RMS error per joint, final error.
+
+Results (`results/trajectory_20261201_211821/`, 830 `controller_state` samples): action result **SUCCESSFUL**
+(error_code 0).
+
+| Joint | max \|err\| [rad] | RMS err [rad] | final err [rad] |
+|-------|---------------|---------------|-----------------|
+| shoulder_pan_joint  | 0.00637 | 0.00421 | −0.00015 |
+| shoulder_lift_joint | 0.00319 | 0.00211 | −0.00008 |
+| elbow_joint         | 0.00920 | 0.00394 | +0.00008 |
+| wrist_1_joint       | 0.01226 | 0.00515 | −0.00015 |
+| wrist_2_joint       | 0.00637 | 0.00421 | −0.00015 |
+| wrist_3_joint       | 0.01226 | 0.00515 | −0.00015 |
+
+All errors are below the declared 0.1 rad (path) and 0.01 rad (final). Max error 0.0123 rad = 0.70°.
+
+![tracking](results/trajectory_20261201_211821/tracking.png)
+
+Interpretation: the measured position is the desired position **delayed by 5 control cycles** (best cross-correlation
+shift); after removing the delay the residual RMS is 0.0001-0.0003 rad. The error is therefore proportional to the
+desired velocity, which is why joints with the same offset profile (pan/wrist_2, wrist_1/wrist_3) show identical
+numbers. The delay comes from the CoppeliaSim joint position controller following the target. Limitation: a large and
+fast move can exceed the 0.1 rad path tolerance - an 8 s move from a far-away pose was aborted by the JTC with
+`State tolerances failed for joint 3: Position Error: -0.103077` (2026-12-01), as designed.
 
 ### Cartesian targets and marker
 
@@ -222,7 +309,22 @@ _TODO_
 
 ### Controller switching
 
-_TODO_
+Procedure (`run_test.py switch`): arm still under the JTC; switch to `forward_velocity_controller` (zero command), hold
+2 s, switch back to the JTC, hold 2 s; controller states are listed after each switch. Declared tolerance: no
+unintended motion, |q − q_before| ≤ 0.002 rad per joint during 2 s after each switch. Joint -> Cartesian -> joint:
+_TODO with the Cartesian controller._ Rejection of an invalid combination: see
+[Controllers](#controllers-selection-and-switching).
+
+Results (`results/switch_20261201_211844/`):
+
+| Switch | max \|q − q_before\| over the 6 joints, 2 s after the switch | Controller states afterwards |
+|--------|------------------------------------------------------|------------------------------|
+| JTC -> `forward_velocity_controller` | 0.00000 rad | FVC active, JTC inactive, JSB active |
+| `forward_velocity_controller` -> JTC | 0.00000 rad | FVC inactive, JTC active, JSB active |
+
+No unintended motion (tolerance 0.002 rad). Reason: on every switch the plugin sets the new controller's starting
+command to "stay": `position_command` = measured position, `velocity_command` = 0
+([Hardware interface](#hardware-interface)); the JTC also starts by holding its current state.
 
 ### Communication failure
 
@@ -278,6 +380,8 @@ Home pose `(−60, −120, 140, −110, 90, −30)°` for `shoulder_pan … wris
 | `urdf/cell_abs.urdf`            | generated URDF with absolute mesh paths, used only for the CoppeliaSim import                                                                                 |
 | `src/coppeliasim_system.cpp`, `include/sdcr_assignment1/coppeliasim_system.hpp` | hardware interface plugin `CoppeliaSimSystem` |
 | `sdcr_assignment1_plugins.xml`  | pluginlib description of the plugin |
+| `scripts/run_test.py`, `scripts/plot_test.py` | validation tests (record CSV + summary) and plots |
+| `results/`                      | test results: CSV, `summary.txt`, PNG plots |
 | `coppeliasim/sdcr_io.lua`       | readable copy of the scene's customization script (batched I/O) |
 | `config/initial_positions.yaml` | home pose (single source)                                                                                                                                     |
 | `config/controllers.yaml`       | controller manager update rate and controllers                                                                                                                |
@@ -298,8 +402,12 @@ has no `rw_rate` before Jazzy)._
 
 ### Frequencies
 
-_TODO: per-controller rates._ Measured: `/joint_states` ≈ 96 Hz (display off) / ≈ 93 Hz (display on) at 100 Hz nominal
-with batched I/O; ≈ 60 Hz with per-joint remote calls (see [Hardware interface](#hardware-interface)).
+_TODO: per-controller rates._ Measured `/joint_states` rate at 100 Hz nominal: ≈ 96 Hz (display off) / ≈ 93 Hz
+(display on) with batched I/O and nothing else running; ≈ 60 Hz with per-joint remote calls (see
+[Hardware interface](#hardware-interface)); **≈ 68 Hz while a test node records** (two more 100 Hz subscriptions in
+the VM). Consequence (measured in [Direct joint commands](#direct-joint-commands)): with lockstep the simulation
+advances 10 ms per cycle, so at 68 Hz simulated time runs at ≈ 0.69× wall time - a velocity commanded for 1 s of wall
+time moves the joint for only ≈ 0.69 s of simulated time.
 
 ## Added and reused
 
@@ -320,6 +428,7 @@ _Draft - to be completed and checked by the author before submission._
 Tool: Claude (Anthropic), chat, used with the instructor's agreement. Purposes: explaining xacro, TF, `ros2_control` and
 CoppeliaSim importer behaviour; interpreting error messages and simulation behaviour; suggesting experiments (time step,
 masses, physics engine); a forward-kinematics script to check the home-pose clearance; drafting the home-pose wiring
-(`initial_positions.yaml`, `cell.ros2_control.xacro`, `mock.launch.py`); drafting the hardware interface plugin
+(`initial_positions.yaml`, `cell.ros2_control.xacro`, `mock.launch.py`); drafting `controllers.yaml`, the test
+scripts `run_test.py` / `plot_test.py`; drafting the hardware interface plugin
 (`coppeliasim_system.cpp/.hpp`, adapted from the tutorial plugin), the batched-I/O script `sdcr_io.lua`, and the
 structure and content of this README; finding a use-after-free bug (`n = n[0]` on a JSON value). All design decisions were made, and all code was reviewed, built and tested, by the author.

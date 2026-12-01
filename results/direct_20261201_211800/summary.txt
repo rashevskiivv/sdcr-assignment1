@@ -1,0 +1,4 @@
+Direct joint commands - joint elbow_joint
+Declared tolerances: position final error <= 0.01 rad; velocity mean error <= 10 % of the command
+Position mode: command +0.0500 rad in 0.5 s; final error -0.00000 rad (-0.000 deg); overshoot 0.00000 rad
+Velocity mode: command +0.0500 rad/s for 1.00 s; measured mean velocity +0.05000 rad/s (error +0.0 %); displacement +0.03450 rad (ideal +0.05000 rad)

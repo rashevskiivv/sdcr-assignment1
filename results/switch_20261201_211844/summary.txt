@@ -1,0 +1,4 @@
+Controller switching - position (JTC) -> velocity (FVC, zero command) -> position (JTC)
+Declared tolerance: no unintended motion, |q - q_before_switch| <= 0.002 rad during 2.0 s after each switch
+JTC -> FVC: max |dq| per joint [rad] = 0.00000, 0.00000, 0.00000, 0.00000, 0.00000, 0.00000  -> OK; controllers: forward_velocity_controller=active, joint_state_broadcaster=active, joint_trajectory_controller=inactive
+FVC -> JTC: max |dq| per joint [rad] = 0.00000, 0.00000, 0.00000, 0.00000, 0.00000, 0.00000  -> OK; controllers: forward_velocity_controller=inactive, joint_state_broadcaster=active, joint_trajectory_controller=active
