@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro">
-  <xacro:macro name="cell_ros2_control" params="initial_positions use_mock_hardware">
+  <xacro:macro name="cell_ros2_control" params="initial_positions use_mock_hardware update_rate">
     <ros2_control name="asg1_cell" type="system">
       <hardware>
         <xacro:if value="${use_mock_hardware}">
@@ -10,7 +10,8 @@
           <plugin>sdcr_assignment1/CoppeliaSimSystem</plugin>
           <param name="host">192.168.64.1</param>   <!-- CoppeliaSim on the Mac host -->
           <param name="port">23000</param>
-          <param name="time_step">0.01</param>      <!-- s; must equal 1 / update_rate (100 Hz) -->
+          <!-- s; derived from update_rate (single source: launch argument), one physics step per control cycle -->
+          <param name="time_step">${1.0 / float(update_rate)}</param>
           <param name="lockstep">true</param>
           <param name="timeout">1.0</param>         <!-- s; longest wait for one answer from CoppeliaSim -->
           <param name="io_script">/world_visual/sdcr_io</param>  <!-- customization script, see coppeliasim/sdcr_io.lua -->

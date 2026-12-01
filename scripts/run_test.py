@@ -5,6 +5,7 @@ Usage (launch running, CoppeliaSim simulating through the plugin):
   ros2 run sdcr_assignment1 run_test.py direct      [--joint elbow_joint --delta 0.05 --vel 0.05 --duration 1.0]
   ros2 run sdcr_assignment1 run_test.py trajectory  [--offset 0.15 --segment 3.0]
   ros2 run sdcr_assignment1 run_test.py switch      [--hold 2.0]
+  ros2 run sdcr_assignment1 run_test.py startup     (right after the launch: home pose in /joint_states and TF)
   ros2 run sdcr_assignment1 run_test.py home        (move back to the home pose in 8 s)
 
 Every run writes results/<test>_<date-time>/ (relative to the current directory):
@@ -40,8 +41,10 @@ from controller_manager_msgs.srv import ListControllers, SwitchController
 from rclpy.action import ActionClient
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
+from rclpy.time import Time
 from sensor_msgs.msg import JointState
 from std_msgs.msg import Float64MultiArray
+from tf2_ros import Buffer, TransformListener
 from trajectory_msgs.msg import JointTrajectoryPoint
 
 ARM = ['shoulder_pan_joint', 'shoulder_lift_joint', 'elbow_joint',
@@ -94,6 +97,8 @@ class Tester(Node):
                                               f'/{JTC}/follow_joint_trajectory')
         self.switch_client = self.create_client(SwitchController, '/controller_manager/switch_controller')
         self.list_client = self.create_client(ListControllers, '/controller_manager/list_controllers')
+        self.tf_buffer = Buffer()                               # stores the TF tree received on /tf, /tf_static
+        self.tf_listener = TransformListener(self.tf_buffer, self)
 
     # ---- recording (executor thread) ----
     def on_joint_state(self, msg):
@@ -333,6 +338,32 @@ def test_switch(node, args):
     return lines
 
 
+def test_startup(node, args):
+    """Run right after the launch: measured joints = home pose (YAML), and the TCP pose from TF."""
+    home = load_home()
+    time.sleep(2.0)                        # let /joint_states and /tf arrive
+    q = node.current()
+    lines = ['Startup and feedback',
+             'Declared tolerance: |measured - home| <= 0.001 rad per joint (the arm must start in the home pose)',
+             f'{"joint":22s} {"home [rad]":>11s} {"measured [rad]":>15s} {"diff [rad]":>11s}']
+    for name, h, m in zip(ARM, home, q):
+        lines.append(f'{name:22s} {h:11.5f} {m:15.5f} {m - h:+11.6f}')
+    worst = max(abs(m - h) for h, m in zip(home, q))
+    lines.append(f'Max |diff| = {worst:.6f} rad -> {"OK" if worst <= 0.001 else "EXCEEDED"}')
+    # TCP pose from TF (robot_state_publisher, fed by /joint_states): compare with CoppeliaSim by hand
+    for frame in ['tool0', 'ft_wrench']:
+        try:
+            tf = node.tf_buffer.lookup_transform('world', frame, Time())   # Time() = latest available
+            p, r = tf.transform.translation, tf.transform.rotation
+            lines.append(f'TF world -> {frame}: position ({p.x:.4f}, {p.y:.4f}, {p.z:.4f}) m, '
+                         f'quaternion xyzw ({r.x:.4f}, {r.y:.4f}, {r.z:.4f}, {r.w:.4f})')
+        except Exception as e:
+            lines.append(f'TF world -> {frame}: not available ({e})')
+    states = node.controller_states()
+    lines.append('Controllers: ' + ', '.join(f'{n}={s}' for n, s in states.items()))
+    return lines
+
+
 def test_home(node, args):
     require_active(node, JTC)
     node.follow([load_home()], [8.0], 'home')
@@ -341,7 +372,7 @@ def test_home(node, args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('test', choices=['direct', 'trajectory', 'switch', 'home'])
+    parser.add_argument('test', choices=['startup', 'direct', 'trajectory', 'switch', 'home'])
     parser.add_argument('--joint', default='elbow_joint', choices=ARM)
     parser.add_argument('--delta', type=float, default=0.05, help='position step [rad]')
     parser.add_argument('--vel', type=float, default=0.05, help='velocity command [rad/s]')
@@ -360,7 +391,7 @@ def main():
     spin_thread = threading.Thread(target=executor.spin, daemon=True)
     spin_thread.start()
 
-    tests = {'direct': test_direct, 'trajectory': test_trajectory, 'switch': test_switch, 'home': test_home}
+    tests = {'startup': test_startup, 'direct': test_direct, 'trajectory': test_trajectory, 'switch': test_switch, 'home': test_home}
     folder = os.path.join(args.out, f'{args.test}_{datetime.now().strftime("%Y%m%d_%H%M%S")}')
     try:
         node.current()                   # wait for the first /joint_states

@@ -86,8 +86,8 @@ RViz. The arm appears in the home pose.
 ### With CoppeliaSim
 
 1. Start CoppeliaSim on the host and open `coppeliasim/scene.ttt`. **Do not press Play**: the hardware plugin starts the
-   simulation itself (stepped mode) after setting the home pose, and refuses to activate if the simulation is already
-   running.
+   simulation itself (stepped mode) after setting the home pose. If a simulation is already running (left over from a
+   crashed run, or Play pressed), the plugin stops it, logs a warning and restarts from the home pose.
 2. Optional, for speed: disable rendering in the CoppeliaSim Lua console:
    `sim.setBoolParam(sim.boolparam_display_enabled, false)` (back with `true`).
 3. In the VM:
@@ -102,6 +102,11 @@ simulation; CoppeliaSim restores the scene state saved in the `.ttt`.
 
 The simulator address is the `host` parameter in `urdf/cell.ros2_control.xacro` (`192.168.64.1` = macOS host seen from
 the UTM VM); change it for another setup.
+
+The controller manager is started with `respawn=True, respawn_delay=3.0`: if it exits (CoppeliaSim not running yet,
+see [Communication failure](#communication-failure), or a crash) it is restarted after 3 s and the spawners, which keep
+waiting for the controller manager, then load the controllers. The launch therefore also works when CoppeliaSim is
+started after it.
 
 ## CoppeliaSim scene
 
@@ -155,7 +160,7 @@ importer created from the fixed joint between the SensONE body and `ft_wrench`.
 |-----------------|---------------------------------------------------------------------------------------------------------------|
 | `on_init`       | parses `HardwareInfo`: validates the interface sets (arm {position, velocity}, gripper {position}), reads the home pose from `initial_value`, the joint paths (default `/world_visual/<joint>`) and the sensor path; no simulator access |
 | `on_configure`  | connects (`host`, `port`), gets all object handles, calls `sdcr_init()` and checks that the script found 7 joints |
-| `on_activate`   | requires a stopped simulation; sets the time step, then for every joint `sim.setJointPosition` + position target = home pose; switches to stepped mode and starts the simulation |
+| `on_activate`   | stops a leftover running simulation (warning); sets the time step, then for every joint `sim.setJointPosition` + position target = home pose; switches to stepped mode and starts the simulation |
 | `read()`        | one call `sdcr_read()` -> positions, velocities, wrench                                                       |
 | `write()`       | applies pending mode changes, one call `sdcr_write(modes, targets)`, then `sim.step()`                       |
 | `on_deactivate` | holds every joint at its measured position and stops the simulation                                           |
@@ -246,10 +251,30 @@ The home pose used by the tests is read from `config/initial_positions.yaml` (si
 
 ### Startup and feedback
 
-Partial (mock hardware): with the home pose `(−60, −120, 140, −110, 90, −30)°`, `/joint_states` reports exactly the
+Procedure: open the scene in CoppeliaSim (simulation stopped), start the launch, then
+`ros2 run sdcr_assignment1 run_test.py startup` (compares `/joint_states` with `config/initial_positions.yaml` and
+reads `world -> tool0` from TF), `ros2 run tf2_tools view_frames` (full TF tree, `frames_*.pdf`), and in the CoppeliaSim
+Lua console the same TCP position: `sim.getObjectPosition(sim.getObject('/world_visual/tool0_visual'), -1)`.
+Declared tolerance: joints within 0.001 rad of the home pose; TCP positions in CoppeliaSim and TF within 1 mm.
+
+Results (`results/startup_20261201_214114/`, real plugin, right after the launch):
+
+| Quantity | Source | Value |
+|----------|--------|-------|
+| 6 arm joints | `/joint_states` − `initial_positions.yaml` | 0.000000 rad for every joint (max \|diff\| 0.000000) -> OK |
+| `tool0` position | TF `world -> tool0` | (0.2533, 0.1448, 1.2940) m |
+| `tool0` position | CoppeliaSim `sim.getObjectPosition(tool0_visual, -1)` | (0.253311, 0.144829, 1.293993) m -> difference < 0.1 mm |
+| `tool0` orientation | TF | quaternion xyzw (1, 0, 0, 0) = gripper pointing down |
+| Controllers | `list_controllers` | JSB active, JTC active, FVC inactive |
+
+Full TF tree: `results/startup_20261201_214114/frames.pdf` (`ros2 run tf2_tools view_frames`): one tree from `world`
+through `table_link`, `robot_mount`, the UR5e chain, `tool0`, the SensONE frames (`ft_mounting`, `ft_wrench`, `ft_imu`,
+`ft_mech1-3`) to all Robotiq links; arm and gripper links are published by `robot_state_publisher` from
+`/joint_states`, fixed links as static transforms. RViz shows the same pose (visually identical to CoppeliaSim).
+
+Earlier check (mock hardware): with the home pose `(−60, −120, 140, −110, 90, −30)°`, `/joint_states` reports exactly the
 values of `config/initial_positions.yaml`, and `tf2_echo world tool0` gives (0.253, 0.145, 1.294) m; CoppeliaSim shows
-the same pose with `wrist_3_joint` at (0.2533, 0.1448, 1.2940) m. With `CoppeliaSimSystem` the simulation starts from the
-same pose (CoppeliaSim and RViz visually identical). _TODO: numeric comparison with the real plugin, full TF tree._
+the same pose with `wrist_3_joint` at (0.2533, 0.1448, 1.2940) m.
 
 ### Direct joint commands
 
@@ -328,20 +353,41 @@ command to "stay": `position_command` = measured position, `velocity_command` = 
 
 ### Communication failure
 
-_Partial: tested without a moving controller; TODO: repeat during a joint trajectory and record the measured motion._
-
 | Case | Procedure | Result |
 |------|-----------|--------|
 | Stop pressed | Launch running (home pose, ≈ 98 Hz), press Stop in CoppeliaSim | One `FATAL ... read() failed: the simulation is no longer running (Stop pressed in CoppeliaSim?)`; the controller manager moves `asg1_cell` to **unconfigured**, all command interfaces **[unavailable]** (`ros2 control list_hardware_components`) -> no controller can send commands |
+| Simulator quit **during motion** | `run_test.py trajectory` running, CoppeliaSim quit (⌘Q) ≈ 5 s into the trajectory (`results/trajectory_20261201_220244/`) | Last measured motion at t = 5.77 s; the control loop then waits the 1.0 s timeout (no `/joint_states` between 5.77 and 6.77 s) and the plugin logs `FATAL ... write() failed: no answer within 1000 ms`; the component goes **unconfigured**, interfaces **[unavailable]**. In Humble the controllers stay *active*: `joint_state_broadcaster` keeps publishing the **last (stale) values**, and the JTC, seeing the measured position frozen while the desired one advances, aborts the goal at t = 8.09 s with `Aborted due to path tolerance violation` (error_code −4, position error −0.1005 rad > 0.1 rad) - a second, independent detection. No command reaches the (gone) simulator. |
 | Simulator quit | Launch running, quit CoppeliaSim (⌘Q) | After 1 s: one `FATAL ... write() failed: no answer within 1000 ms`; component **unconfigured**, interfaces **[unavailable]**; no freeze; Ctrl+C shuts the launch down without errors |
-| Simulator not running at start | Start the launch with CoppeliaSim closed | After 1 s: `FATAL ... Cannot reach CoppeliaSim at 192.168.64.1:23000 ... no answer within 1000 ms`; Humble's `ControllerManager` then throws `Failed to set the initial state of the component : asg1_cell to active` and the process exits (SIGABRT from the uncaught exception, Humble behaviour) - no endless wait |
+| Simulator not running at start | Start the launch with CoppeliaSim closed | After 1 s: `FATAL ... Cannot reach CoppeliaSim at 192.168.64.1:23000 ... no answer within 1000 ms`; Humble's `ControllerManager` then throws `Failed to set the initial state of the component : asg1_cell to active` and the process exits (SIGABRT from the uncaught exception, Humble behaviour) - no endless wait. The launch respawns the controller manager every 3 s, so it connects as soon as CoppeliaSim is up |
 
 Detection time ≤ `timeout` (1.0 s) for a dead simulator, one cycle for a stopped simulation. Recovery requires
-restarting CoppeliaSim and the launch.
+restarting CoppeliaSim and the launch. Limitations: during the timeout the control loop is blocked for 1.0 s (no
+commands, no state updates); after the failure `/joint_states` (and RViz) show the last known pose, so the failure is
+visible only in the log and in `ros2 control list_hardware_components`.
+
+![failure during motion](results/trajectory_20261201_220244/positions.png)
 
 ### Repeatability
 
-_TODO_
+Procedure: stop the launch, close and reopen the scene in CoppeliaSim (no edits to sources or scene scripts), start the
+launch again, run `run_test.py startup` and `run_test.py trajectory`, and compare with the first run. Declared
+tolerance: the same home pose (≤ 0.001 rad) and trajectory errors within ±0.002 rad of the first run.
+
+Results (second run after closing/reopening the scene and restarting the launch, no edits:
+`results/startup_20261201_220158/`, `results/trajectory_20261201_220212/`):
+
+| Quantity | Run 1 | Run 2 | \|Difference\| |
+|----------|-------|-------|--------------|
+| Home pose, max \|measured − YAML\| | 0.000000 rad | 0.000000 rad | 0 |
+| TF `world -> tool0` | (0.2533, 0.1448, 1.2940) m | (0.2533, 0.1448, 1.2940) m | 0 |
+| Trajectory action result | SUCCESSFUL | SUCCESSFUL | - |
+| max err shoulder_pan / lift / elbow [rad] | 0.00637 / 0.00319 / 0.00920 | 0.00622 / 0.00311 / 0.00921 | ≤ 0.00015 |
+| max err wrist_1 / 2 / 3 [rad] | 0.01226 / 0.00637 / 0.01226 | 0.01228 / 0.00622 / 0.01228 | ≤ 0.00015 |
+| RMS err, all joints [rad] | 0.00211-0.00515 | 0.00209-0.00512 | ≤ 0.00004 |
+| final err, all joints [rad] | ≤ 0.00015 | ≤ 0.00011 | ≤ 0.00004 |
+
+Repeatable within the declared ±0.002 rad (differences ≤ 0.00015 rad, explained by the slightly different loop rate
+between runs).
 
 ### Compliance experiment
 
@@ -395,10 +441,27 @@ Dependencies: `ur_description`, `robotiq_description`, `rokubimini_description`,
 
 ### Time step
 
-_TODO: single source. Current values: controller manager `update_rate` 100 Hz (`config/controllers.yaml`), plugin
-`time_step` 0.01 s (`urdf/cell.ros2_control.xacro`), set into CoppeliaSim by the plugin in `on_activate`. Measured real-time factor 17.7 at
-dt = 1 ms with display disabled. On Humble the plugin cannot read the controller manager's update rate (`HardwareInfo`
-has no `rw_rate` before Jazzy)._
+**Single source: the launch argument `update_rate`** (default 100 Hz):
+
+```bash
+ros2 launch sdcr_assignment1 mock.launch.py use_mock_hardware:=false update_rate:=50   # example: 50 Hz, dt 0.02 s
+```
+
+The launch file passes it (1) to the controller manager as its `update_rate` parameter (it is deliberately not in
+`controllers.yaml`) and (2) to the xacro, where `cell.ros2_control.xacro` derives the plugin parameter
+`time_step = 1 / update_rate`. In `on_activate` the plugin writes `time_step` into CoppeliaSim
+(`sim.floatparam_simulation_time_step`, only possible while the simulation is stopped) and logs it
+(`Simulation started from the home pose (dt = 0.0100 s, lockstep on)`). In lockstep every controller-manager cycle
+performs exactly one `sim.step()`, so the physics step equals the control period by construction.
+
+**Why the plugin cannot read the update rate on Humble.** The controller manager's `update_rate` is a parameter of the
+controller-manager node; the hardware plugin only receives `HardwareInfo` parsed from the URDF `<ros2_control>` tag. On
+Humble `HardwareInfo` has no field for the read/write rate (`rw_rate` was added in later distributions, together with
+per-component rates), and `read()`/`write()` get a period but not the configured rate. So the value has to reach the
+plugin through the URDF - which is why it is generated from the same launch argument instead of being written twice.
+
+Measured: the real-time factor in CoppeliaSim with display disabled was 17.7 at dt = 1 ms (free-running, without
+ROS); with the plugin in lockstep the rate is limited by the ZeroMQ round trips, see [Frequencies](#frequencies).
 
 ### Frequencies
 

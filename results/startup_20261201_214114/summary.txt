@@ -1,0 +1,13 @@
+Startup and feedback
+Declared tolerance: |measured - home| <= 0.001 rad per joint (the arm must start in the home pose)
+joint                   home [rad]  measured [rad]  diff [rad]
+shoulder_pan_joint        -1.04720        -1.04720   +0.000000
+shoulder_lift_joint       -2.09440        -2.09440   +0.000000
+elbow_joint                2.44350         2.44350   +0.000000
+wrist_1_joint             -1.91990        -1.91990   +0.000000
+wrist_2_joint              1.57080         1.57080   +0.000000
+wrist_3_joint             -0.52360        -0.52360   +0.000000
+Max |diff| = 0.000000 rad -> OK
+TF world -> tool0: position (0.2533, 0.1448, 1.2940) m, quaternion xyzw (1.0000, 0.0000, -0.0000, 0.0000)
+TF world -> ft_wrench: position (0.2533, 0.1448, 1.2590) m, quaternion xyzw (1.0000, 0.0000, -0.0000, 0.0000)
+Controllers: joint_state_broadcaster=active, joint_trajectory_controller=active, forward_velocity_controller=inactive

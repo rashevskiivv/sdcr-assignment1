@@ -1,6 +1,7 @@
 controller_manager:
   ros__parameters:
-    update_rate: 100   # Hz; must equal 1 / time_step of the hardware (urdf/cell.ros2_control.xacro)
+    # update_rate is NOT set here: the launch file passes its argument update_rate (default 100 Hz)
+    # both to the controller manager and to the xacro (plugin time_step = 1 / update_rate).
 
     joint_state_broadcaster:
       type: joint_state_broadcaster/JointStateBroadcaster

@@ -1,0 +1,11 @@
+Joint trajectory - 3 configurations + home, offset 0.15 rad, 3.0 s per segment
+Declared tolerances: tracking |desired - measured| <= 0.1 rad (JTC path tolerance), final error <= 0.01 rad (JTC goal tolerance)
+Action result: error_code -4 ("Aborted due to path tolerance violation"), 0 = SUCCESSFUL
+joint                   max err [rad]  RMS err [rad]  final err [rad]
+shoulder_pan_joint            0.10047        0.03073         +0.05399
+shoulder_lift_joint           0.05023        0.01537         +0.02700
+elbow_joint                   0.05399        0.01655         -0.09601
+wrist_1_joint                 0.05399        0.01632         +0.09601
+wrist_2_joint                 0.10047        0.03073         +0.05399
+wrist_3_joint                 0.05399        0.01632         +0.09601
+Samples: 431 controller_state messages

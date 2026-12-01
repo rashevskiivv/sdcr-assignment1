@@ -24,7 +24,7 @@ target_include_directories(coppeliasim_system PUBLIC
 target_link_libraries(coppeliasim_system
   PUBLIC hardware_interface::hardware_interface pluginlib::pluginlib
          rclcpp::rclcpp rclcpp_lifecycle::rclcpp_lifecycle
-  PRIVATE RemoteAPIClient)
+  PRIVATE RemoteAPIClient ${CMAKE_DL_LIBS})   # dladdr/dlopen: keep the library loaded (see pin_library)
 target_include_directories(coppeliasim_system PRIVATE ${ZMQ_CLIENT_DIR})
 # warnings only for our own code, not for the CoppeliaSim client
 target_compile_options(coppeliasim_system PRIVATE -Wall -Wextra -Wpedantic)

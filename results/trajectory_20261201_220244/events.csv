@@ -1,0 +1,3 @@
+t,event
+0.702979564666748,"trajectory: trajectory sent (4 points, 12.0 s)"
+8.090495586395264,"trajectory: result error_code=-4 ""Aborted due to path tolerance violation"""

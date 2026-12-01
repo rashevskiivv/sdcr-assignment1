@@ -19,8 +19,11 @@
   <xacro:property name="initial_positions" value="${xacro.load_yaml('$(arg initial_positions_file)')}"/>
 
   <xacro:arg name="use_mock_hardware" default="true"/>
+  <!-- control rate [Hz]: single source is the launch argument update_rate, passed here and to the controller manager -->
+  <xacro:arg name="update_rate" default="100"/>
   <xacro:include filename="$(find sdcr_assignment1)/urdf/cell.ros2_control.xacro"/>
-  <xacro:cell_ros2_control initial_positions="${initial_positions}" use_mock_hardware="$(arg use_mock_hardware)"/>
+  <xacro:cell_ros2_control initial_positions="${initial_positions}" use_mock_hardware="$(arg use_mock_hardware)"
+                           update_rate="$(arg update_rate)"/>
 
   <xacro:ur_table parent="world">
     <origin xyz="0 0 0" rpy="0 0 0"/>

@@ -1,5 +1,7 @@
 #include "sdcr_assignment1/coppeliasim_system.hpp"
 
+#include <dlfcn.h>
+
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -170,6 +172,22 @@ void apply_mode(RemoteAPIClient & client, const ModeChange & change)
   }
 }
 
+// Any function of this library: its address identifies the library file for dladdr().
+void library_marker() {}
+
+// Keeps this library - and libzmq, which it loads - in memory until the process exits.
+// A SimWorker thread stuck in a ZeroMQ call cannot be joined; when the hardware fails to configure,
+// Humble destroys the plugin and pluginlib unloads its library (dlclose). Unmapping code that the stuck
+// thread and libzmq's own I/O threads still run would crash the process (SIGSEGV at a null address).
+// RTLD_NODELETE: a later dlclose() does not unmap the library.
+void pin_library()
+{
+  Dl_info info;
+  if (dladdr(reinterpret_cast<void *>(&library_marker), &info) != 0 && info.dli_fname != nullptr) {
+    dlopen(info.dli_fname, RTLD_NOW | RTLD_NODELETE);
+  }
+}
+
 // A single Lua return value may arrive wrapped in a list.
 json unwrap(json value)
 {
@@ -189,6 +207,7 @@ CallbackReturn CoppeliaSimSystem::on_init(const hardware_interface::HardwareInfo
   if (SystemInterface::on_init(info) != CallbackReturn::SUCCESS) {
     return CallbackReturn::ERROR;
   }
+  pin_library();
 
   const auto & hw = info_.hardware_parameters;
   const auto param = [&hw](const std::string & key, const std::string & fallback) {
@@ -375,12 +394,24 @@ CallbackReturn CoppeliaSimSystem::on_activate(const rclcpp_lifecycle::State &)
   const bool lockstep = lockstep_;
 
   try {
-    worker_->run(
+    json r = worker_->run(
       [home, dt, lockstep](RemoteAPIClient & client) {
         auto sim = client.getObject().sim();
+        json out;
+        out["stopped_leftover"] = false;
         if (sim.getSimulationState() != sim.simulation_stopped) {
-          throw std::runtime_error("the simulation is running: stop it (do not press Play), "
-                  "the plugin starts it");
+          // A simulation left running by a crashed or killed earlier run (or Play pressed by hand):
+          // stop it, wait until CoppeliaSim has restored the scene, then start cleanly from home.
+          out["stopped_leftover"] = true;
+          sim.setStepping(false);   // in stepping mode the stop would wait for step() calls
+          sim.stopSimulation();
+          const auto start = std::chrono::steady_clock::now();
+          while (sim.getSimulationState() != sim.simulation_stopped) {
+            if (std::chrono::steady_clock::now() - start > std::chrono::seconds(3)) {
+              throw std::runtime_error("a running simulation could not be stopped within 3 s");
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+          }
         }
         sim.setFloatParam(sim.floatparam_simulation_time_step, dt);  // only while stopped
         for (const auto & [handle, q] : home) {
@@ -389,9 +420,14 @@ CallbackReturn CoppeliaSimSystem::on_activate(const rclcpp_lifecycle::State &)
         }
         sim.setStepping(lockstep);
         sim.startSimulation();
-        return json();
+        return out;
       },
-      std::chrono::milliseconds(static_cast<int64_t>(timeout_ * 1000)));
+      // longer than one call: may have to stop a leftover simulation first (up to 3 s)
+      std::chrono::milliseconds(static_cast<int64_t>(timeout_ * 1000) + 4000));
+    if (r.at("stopped_leftover").as<bool>()) {
+      RCLCPP_WARN(logger_, "The simulation was already running (left over from an earlier run or Play "
+        "pressed): stopped it and restarted from the home pose");
+    }
   } catch (const std::exception & e) {
     RCLCPP_FATAL(logger_, "Activation failed: %s", e.what());
     return CallbackReturn::ERROR;

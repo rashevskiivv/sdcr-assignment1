@@ -13,28 +13,39 @@ def generate_launch_description():
     # Substitutions are not strings yet: they are resolved when the launch runs.
     pkg = FindPackageShare('sdcr_assignment1')  # -> install/.../share/sdcr_assignment1
     use_mock = LaunchConfiguration('use_mock_hardware')  # value of the launch argument
+    # Single source of the control rate: this argument goes to the controller manager (update_rate)
+    # and to the xacro, which derives the plugin's time_step = 1 / update_rate.
+    update_rate = LaunchConfiguration('update_rate')
 
     # Command([...]) runs 'xacro <file> use_mock_hardware:=<value>' and captures its stdout (the URDF).
     # ParameterValue(..., value_type=str) tells ROS to treat that output as a plain string parameter.
     # {'key': value} is a Python dict (key -> value map): one ROS parameter named robot_description.
     robot_description = {'robot_description': ParameterValue(
         Command(['xacro ', PathJoinSubstitution([pkg, 'urdf', 'cell.urdf.xacro']),
-                 ' use_mock_hardware:=', use_mock]),
+                 ' use_mock_hardware:=', use_mock, ' update_rate:=', update_rate]),
         value_type=str)}
     controllers = PathJoinSubstitution([pkg, 'config', 'controllers.yaml'])
+    # value_type=int: the launch argument is text; the controller manager expects an integer parameter
+    rate_param = {'update_rate': ParameterValue(update_rate, value_type=int)}
 
     # The list [...] is every action the launch file starts, in this order.
     return LaunchDescription([
         DeclareLaunchArgument('use_mock_hardware', default_value='true'),
+        DeclareLaunchArgument('update_rate', default_value='100',
+                              description='control rate [Hz]; also sets the simulation time step 1/update_rate'),
         # gdb:=true runs the controller manager under gdb and prints all threads' backtraces on a crash.
         DeclareLaunchArgument('gdb', default_value='false'),
         # Controller manager: loads the <ros2_control> hardware and runs the update loop.
         # condition=... : only one of the two Node actions is started, depending on the 'gdb' argument.
         Node(package='controller_manager', executable='ros2_control_node',
-             parameters=[robot_description, controllers], output='screen',
+             parameters=[robot_description, controllers, rate_param], output='screen',
+             # restarted 3 s after it dies (simulator not up yet, crash): the spawners keep waiting
+             respawn=True, respawn_delay=3.0,
              condition=UnlessCondition(LaunchConfiguration('gdb'))),
         Node(package='controller_manager', executable='ros2_control_node',
-             parameters=[robot_description, controllers], output='screen',
+             parameters=[robot_description, controllers, rate_param], output='screen',
+             # restarted 3 s after it dies (simulator not up yet, crash): the spawners keep waiting
+             respawn=True, respawn_delay=3.0,
              prefix=['gdb -batch -ex run -ex "thread apply all bt 25" --args'],
              condition=IfCondition(LaunchConfiguration('gdb'))),
         # /joint_states + URDF -> TF of every link (it also computes the gripper's mimic joints).
